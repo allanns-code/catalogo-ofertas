@@ -653,9 +653,41 @@ function fetchWithTimeout(url, opts, ms) {
   return fetch(url, Object.assign({ signal: ctrl.signal, redirect: "follow" }, opts || {})).finally(() => clearTimeout(t));
 }
 
+const IMG_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+function normalizarResultados(itens) {
+  return (itens || []).map(item => ({
+    url: item.url,
+    thumb: item.thumb || item.url,
+    title: item.title || ""
+  })).filter(item => item.url && /^https?:/i.test(item.url));
+}
+
+async function searchBing(query) {
+  const headers = {
+    "User-Agent": IMG_UA,
+    Accept: "text/html,application/xhtml+xml",
+    "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"
+  };
+  const url = "https://www.bing.com/images/async?q=" + encodeURIComponent(query) + "&first=0&count=35&mmasync=1";
+  const r = await fetchWithTimeout(url, { headers }, 10000);
+  if (!r.ok) return [];
+  const html = await r.text();
+  const out = [];
+  for (const m of html.matchAll(/\bm="(\{[^"]*\})"/g)) {
+    const raw = m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+    let o;
+    try { o = JSON.parse(raw); } catch (e) { continue; }
+    const full = o.murl || o.mediaurl || "";
+    const thumb = o.turl || full;
+    if (full) out.push({ url: full, thumb, title: o.t || "" });
+  }
+  return normalizarResultados(out);
+}
+
 async function searchDuckDuckGo(query) {
   const headers = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "User-Agent": IMG_UA,
     Accept: "text/html,application/json",
     "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"
   };
@@ -666,12 +698,13 @@ async function searchDuckDuckGo(query) {
   const api = "https://duckduckgo.com/i.js?l=br-pt&o=json&q=" + encodeURIComponent(query) + "&vqd=" + encodeURIComponent(vqd) + "&f=,,,,,&p=1";
   const r = await fetchWithTimeout(api, { headers: Object.assign({}, headers, { Referer: "https://duckduckgo.com/", Accept: "application/json" }) }, 10000);
   if (!r.ok) return [];
-  const data = await r.json();
-  return (data.results || []).map(item => ({
+  const data = await r.json().catch(() => null);
+  if (!data || data.challenge) return [];
+  return normalizarResultados((data.results || []).map(item => ({
     url: item.image,
-    thumb: item.thumbnail || item.image,
-    title: item.title || ""
-  })).filter(item => item.url && /^https?:/i.test(item.url));
+    thumb: item.thumbnail,
+    title: item.title
+  })));
 }
 
 async function searchOpenverse(query) {
@@ -679,34 +712,73 @@ async function searchOpenverse(query) {
     headers: { Accept: "application/json", "User-Agent": "CatalogoOfertas/1.0" }
   }, 10000);
   if (!r.ok) return [];
-  const data = await r.json();
-  return (data.results || []).map(item => ({
+  const data = await r.json().catch(() => null);
+  if (!data) return [];
+  return normalizarResultados((data.results || []).map(item => ({
     url: item.url,
-    thumb: item.thumbnail || item.url,
-    title: item.title || ""
-  })).filter(item => item.url && /^https?:/i.test(item.url));
+    thumb: item.thumbnail,
+    title: item.title
+  })));
 }
+
+const IMG_PROVIDERS = [searchBing, searchDuckDuckGo, searchOpenverse];
 
 app.post("/api/search-images", auth, async (req, res) => {
   const q = String(req.body.q || req.body.query || "").trim();
   if (q.length < 2) return res.status(400).json({ error: "Informe o nome do produto." });
+  const seen = new Set();
+  const uniq = [];
+  const falhas = [];
+  for (const provider of IMG_PROVIDERS) {
+    if (uniq.length >= 12) break;
+    try {
+      const images = await provider(q);
+      for (const img of images) {
+        if (seen.has(img.url)) continue;
+        seen.add(img.url);
+        uniq.push(img);
+        if (uniq.length >= 12) break;
+      }
+    } catch (e) {
+      falhas.push(provider.name + ": " + (e.message || e));
+    }
+  }
+  if (!uniq.length && falhas.length === IMG_PROVIDERS.length) {
+    return res.status(502).json({ error: "Falha ao buscar imagens. Tente novamente em instantes." });
+  }
+  res.json({ images: uniq });
+});
+
+app.get("/api/thumb", async (req, res) => {
   try {
-    let images = [];
-    try { images = await searchDuckDuckGo(q); } catch (e) { images = []; }
-    if (!images.length) {
-      try { images = await searchOpenverse(q); } catch (e) { images = []; }
+    const src = String(req.query.url || "").trim();
+    let parsed;
+    try { parsed = new URL(src); } catch (e) { return res.status(400).end(); }
+    if (!/^https?:$/i.test(parsed.protocol)) return res.status(400).end();
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || host.endsWith(".local") || host === "127.0.0.1" || host === "::1") {
+      return res.status(400).end();
     }
-    const seen = new Set();
-    const uniq = [];
-    for (const img of images) {
-      if (seen.has(img.url)) continue;
-      seen.add(img.url);
-      uniq.push(img);
-      if (uniq.length >= 12) break;
+    const r = await fetchWithTimeout(src, {
+      headers: {
+        Accept: "image/*,*/*;q=0.8",
+        "User-Agent": IMG_UA,
+        "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"
+      }
+    }, 12000);
+    if (!r.ok) return res.status(400).end();
+    const ctype = String(r.headers.get("content-type") || "").toLowerCase();
+    if (ctype && !ctype.startsWith("image/") && !ctype.includes("octet-stream")) {
+      return res.status(400).end();
     }
-    res.json({ images: uniq });
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (!buf.length || buf.length > 8 * 1024 * 1024) return res.status(400).end();
+    res.set("Content-Type", ctype || "image/jpeg");
+    res.set("Cache-Control", "public, max-age=86400");
+    res.set("Access-Control-Allow-Origin", "*");
+    res.end(buf);
   } catch (e) {
-    res.status(400).json({ error: "Falha ao buscar imagens." });
+    res.status(400).end();
   }
 });
 

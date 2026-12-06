@@ -1,4 +1,4 @@
-const CACHE = "catalogo-v7";
+const CACHE = "catalogo-v8";
 const ASSETS = ["/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", event => {

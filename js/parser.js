@@ -150,13 +150,6 @@ function ehTabela(texto) {
   const hits = (t.match(/\b(?:FD|CX|UN|SC|BD|DP|PT)-\d+/g) || []).length;
   return /\bEMBAL\b|\bMASTER\b|\bUNIT\b/.test(t) || hits >= 3;
 }
-function ehFragmentoDe(curto, longo) {
-  const a = String(curto).split(/\s+/).filter(Boolean);
-  const b = String(longo).split(/\s+/).filter(Boolean);
-  if (a.length >= b.length) return false;
-  const sa = a.join(" "), sb = b.join(" ");
-  return sb.startsWith(sa + " ") || sb.endsWith(" " + sa);
-}
 function dedupBrutos(brutos) {
   const limpos = [];
   for (const p of brutos) {
@@ -167,29 +160,14 @@ function dedupBrutos(brutos) {
       preco: p.preco
     });
   }
-  const porCod = new Map();
-  const semCod = [];
-  for (const p of limpos) {
-    if (p.codigo !== "000") {
-      const old = porCod.get(p.codigo);
-      if (!old || p.descricao.length > old.descricao.length) porCod.set(p.codigo, p);
-    } else semCod.push(p);
-  }
-  const lista = [...porCod.values(), ...semCod];
+  const vistos = new Set();
   const kept = [];
-  const ordenados = [...lista].sort((a, b) => b.descricao.length - a.descricao.length);
-  for (const p of ordenados) {
-    const np = n(p.descricao);
-    const dup = kept.some(k => {
-      if (n(k.descricao) === np) return true;
-      if (!ehFragmentoDe(p.descricao, k.descricao) && !ehFragmentoDe(k.descricao, p.descricao)) return false;
-      return p.codigo === "000" || k.codigo === "000" || p.codigo === k.codigo;
-    });
-    if (dup) continue;
+  for (const p of limpos) {
+    const chave = n(p.descricao);
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
     kept.push(p);
   }
-  const ordem = new Map(limpos.map((p, i) => [p.codigo + "|" + n(p.descricao), i]));
-  kept.sort((a, b) => (ordem.get(a.codigo + "|" + n(a.descricao)) ?? 0) - (ordem.get(b.codigo + "|" + n(b.descricao)) ?? 0));
   return kept;
 }
 function parseLinhas(texto) {

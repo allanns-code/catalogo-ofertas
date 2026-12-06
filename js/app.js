@@ -508,7 +508,6 @@ function lerImagemLocal(file) {
     r.readAsDataURL(file);
   });
 }
-const cats = ["alimentos", "bebidas", "limpeza", "panificacao"];
 function ph(p, m = "Indisponivel") {
   return '<div class="ph"><b>' + es(m) + "</b><span>" + es(p.descricao) + "</span></div>";
 }
@@ -574,25 +573,19 @@ function tr(t) {
 async function bc(p) {
   const t = tr(p.descricao);
   if (!t.length) return "";
-  for (const c of cats) {
-    try {
-      const r = await fetch("https://www.wilso.com.br/" + c, { mode: "cors" });
-      if (!r.ok) continue;
-      const h = await r.text(), d = new DOMParser().parseFromString(h, "text/html"), el = [...d.querySelectorAll("article,li,.product,.produto,[class*=product],[class*=produto]")];
-      let ml = null, pt = 0;
-      for (const e of el) {
-        const tx = n(e.textContent), sc = t.filter(x => tx.includes(x)).length, im = e.querySelector("img");
-        if (im && sc > pt) { ml = im; pt = sc; }
-      }
-      if (ml && pt >= Math.max(1, Math.ceil(t.length * .45))) {
-        let sr = ml.getAttribute("src") || ml.getAttribute("data-src") || ml.getAttribute("data-lazy-src") || "";
-        if (sr) {
-          sr = new URL(sr, "https://www.wilso.com.br").href;
-          if (await ti(sr)) return sr;
-        }
-      }
-    } catch (e) {}
-  }
+  try {
+    const data = await api("/api/search-images", { method: "POST", body: JSON.stringify({ q: p.descricao }) });
+    const imagens = (data && data.images) || [];
+    const minimo = Math.max(1, Math.ceil(t.length * .45));
+    for (const img of imagens) {
+      const titulo = n(img.title || "");
+      const score = t.filter(x => titulo.includes(x)).length;
+      if (score >= minimo && img.url && await ti(img.url)) return img.url;
+    }
+    for (const img of imagens) {
+      if (img.url && await ti(img.url)) return img.url;
+    }
+  } catch (e) {}
   return "";
 }
 async function copiarImagem(url) {
@@ -717,7 +710,7 @@ on("#imgSearchBtn", "click", async () => {
     }
     $("#imgSt").textContent = images.length + " imagem(ns). Clique para usar.";
     $("#imgGrid").innerHTML = images.map(img =>
-      '<button type="button" data-img="' + es(img.url) + '"><img src="' + es(img.thumb || img.url) + '" alt=""></button>'
+      '<button type="button" data-img="' + es(img.url) + '"><img loading="lazy" src="/api/thumb?url=' + encodeURIComponent(img.thumb || img.url) + '" alt=""></button>'
     ).join("");
   } catch (e) {
     $("#imgSt").textContent = e.message || "Falha na busca.";
@@ -754,11 +747,7 @@ function produtoDeParsed(p) {
 }
 function jaExiste(p) {
   const nd = n(p.descricao);
-  return prods.some(x => {
-    if (p.codigo !== "000" && x.codigo === p.codigo) return true;
-    if (n(x.descricao) === nd) return true;
-    return ehFragmentoDe(p.descricao, x.descricao) || ehFragmentoDe(x.descricao, p.descricao);
-  });
+  return prods.some(x => n(x.descricao) === nd);
 }
 function adicionarLista(novosRaw, origem) {
   const novos = [];
