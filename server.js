@@ -685,6 +685,17 @@ async function searchBing(query) {
   return normalizarResultados(out);
 }
 
+async function searchBingComRetry(query) {
+  for (let tentativa = 0; tentativa < 3; tentativa++) {
+    try {
+      const r = await searchBing(query);
+      if (r.length) return r;
+    } catch (e) {}
+    await new Promise(res => setTimeout(res, 400 * (tentativa + 1)));
+  }
+  return [];
+}
+
 async function searchDuckDuckGo(query) {
   const headers = {
     "User-Agent": IMG_UA,
@@ -707,44 +718,60 @@ async function searchDuckDuckGo(query) {
   })));
 }
 
-async function searchOpenverse(query) {
-  const r = await fetchWithTimeout("https://api.openverse.org/v1/images/?q=" + encodeURIComponent(query) + "&page_size=12", {
-    headers: { Accept: "application/json", "User-Agent": "CatalogoOfertas/1.0" }
-  }, 10000);
-  if (!r.ok) return [];
-  const data = await r.json().catch(() => null);
-  if (!data) return [];
-  return normalizarResultados((data.results || []).map(item => ({
-    url: item.url,
-    thumb: item.thumbnail,
-    title: item.title
-  })));
-}
+const IMG_PROVIDERS = [searchBingComRetry, searchDuckDuckGo];
+const IMG_STOP = new Set(["DE", "DA", "DO", "DAS", "DOS", "COM", "SEM", "PARA", "EM", "E", "UN", "UND", "ML", "G", "KG", "LT", "L", "TIPO", "NUMERO", "NO", "NA"]);
+const imgCache = new Map();
+const IMG_CACHE_MS = 10 * 60 * 1000;
 
-const IMG_PROVIDERS = [searchBing, searchDuckDuckGo, searchOpenverse];
+function termosBusca(q) {
+  return (String(q || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().match(/[A-Z0-9]+/g) || [])
+    .filter(x => x.length > 1 && !IMG_STOP.has(x));
+}
+function relevancia(titulo, termos) {
+  if (!termos.length) return 0;
+  const t = String(titulo || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  let hit = 0;
+  for (const termo of termos) if (t.includes(termo)) hit++;
+  return hit / termos.length;
+}
 
 app.post("/api/search-images", auth, async (req, res) => {
   const q = String(req.body.q || req.body.query || "").trim();
   if (q.length < 2) return res.status(400).json({ error: "Informe o nome do produto." });
-  const seen = new Set();
-  const uniq = [];
+  const chave = q.toLowerCase();
+  const cached = imgCache.get(chave);
+  if (cached && Date.now() - cached.em < IMG_CACHE_MS) {
+    return res.json({ images: cached.images });
+  }
+  const termos = termosBusca(q);
+  const vistos = new Set();
+  const relevantes = [];
+  const genericas = [];
   const falhas = [];
   for (const provider of IMG_PROVIDERS) {
-    if (uniq.length >= 12) break;
+    if (relevantes.length >= 12) break;
     try {
       const images = await provider(q);
       for (const img of images) {
-        if (seen.has(img.url)) continue;
-        seen.add(img.url);
-        uniq.push(img);
-        if (uniq.length >= 12) break;
+        if (vistos.has(img.url)) continue;
+        vistos.add(img.url);
+        const score = relevancia(img.title, termos);
+        if (score >= 0.5) relevantes.push({ img, score });
+        else genericas.push({ img, score });
       }
     } catch (e) {
       falhas.push(provider.name + ": " + (e.message || e));
     }
   }
-  if (!uniq.length && falhas.length === IMG_PROVIDERS.length) {
+  if (!relevantes.length && !genericas.length && falhas.length === IMG_PROVIDERS.length) {
     return res.status(502).json({ error: "Falha ao buscar imagens. Tente novamente em instantes." });
+  }
+  relevantes.sort((a, b) => b.score - a.score);
+  const uniq = relevantes.slice(0, 12).map(x => x.img);
+  imgCache.set(chave, { images: uniq, em: Date.now() });
+  if (imgCache.size > 200) {
+    const agora = Date.now();
+    for (const [k, v] of imgCache) if (agora - v.em > IMG_CACHE_MS) imgCache.delete(k);
   }
   res.json({ images: uniq });
 });
